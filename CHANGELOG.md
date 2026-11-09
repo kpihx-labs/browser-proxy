@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.2 - 2026-11-09
+
+- **New action: `page-set-file-input`** — first-class CDP `DOM.setFileInputFiles` for one or more
+  **local absolute paths** on a page `<input type=file>`. Payload: `target_id` + `path` (or
+  `paths`), optional `selector`, optional `backend_node_id`, optional `accept` filter, optional
+  `pierce` (default true). Discovery and set run inside **ONE** `page_session` so node ids stay
+  valid. Deliberately **not** approval-gated (same trust class as `page-fill-form` / `page-type`)
+  — this is the replacement for `do raw` + `DOM.setFileInputFiles`, which sits outside the
+  cdp-page read-only allowlist and therefore always triggered HITL overlays. Prefer this over
+  `browser-drop-file` (base64) for large media (TikTok Studio HQ mp4, Moodle assignments, …).
+- **Edge launch args (pre-existing local patch folded in):** `--ozone-platform=x11` and
+  `--class=browser-proxy-<profile>` so X11 window class stays stable for desk/window tooling.
+
 ## 0.8.1 - 2026-09-03
 
 - **`group-create` requires `window_id`** — the `group-create` action now mandates a `window_id`

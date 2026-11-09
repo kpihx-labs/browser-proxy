@@ -130,6 +130,8 @@ def test_edge_launch_args_never_hide_the_window(
     assert "--no-startup-window" not in args
     assert args[0] == "/usr/bin/microsoft-edge"
     assert any(arg.startswith("--remote-debugging-port=") for arg in args)
+    assert "--ozone-platform=x11" in args
+    assert "--class=browser-proxy-test" in args
     assert (tmp_path / "test").is_dir()
 
 

@@ -2759,6 +2759,294 @@ async def _page_fill_form(payload: dict[str, Any], context: DaemonContext) -> di
     return {"profile": name, "target_id": target_id, "filled": filled}
 
 
+def _attrs_from_cdp_node(node: dict[str, Any]) -> dict[str, str]:
+    """Purpose: normalize one CDP DOM node's ``attributes`` list into a name→value map.
+
+    Args:
+        node (dict[str, Any]): One CDP DOM node (``attributes`` may be a flat string list or dicts).
+
+    Returns:
+        dict[str, str]: Attribute name to value; empty when absent.
+
+    Examples:
+        >>> _attrs_from_cdp_node({"attributes": ["type", "file", "accept", "video/*"]})["type"]
+        'file'
+        >>> _attrs_from_cdp_node({})
+        {}
+    """
+    attrs_raw = node.get("attributes") or []
+    if attrs_raw and isinstance(attrs_raw[0], str):
+        return {attrs_raw[i]: attrs_raw[i + 1] for i in range(0, len(attrs_raw) - 1, 2)}
+    if attrs_raw and isinstance(attrs_raw[0], dict):
+        return {str(a.get("name", "")): str(a.get("value", "")) for a in attrs_raw}
+    return {}
+
+
+def _walk_file_input_nodes(node: dict[str, Any], found: list[dict[str, Any]]) -> None:
+    """Purpose: collect ``<input type=file>`` nodes from a pierced CDP DOM subtree.
+
+    Args:
+        node (dict[str, Any]): One CDP DOM node (may include ``children`` / ``shadowRoots`` /
+            ``contentDocument``).
+        found (list[dict[str, Any]]): Accumulator mutated in place with ``nodeId``,
+            ``backendNodeId``, and ``accept``.
+
+    Returns:
+        None: Mutates ``found`` in place.
+
+    Examples:
+        >>> acc: list[dict[str, Any]] = []
+        >>> _walk_file_input_nodes(
+        ...     {"nodeName": "INPUT", "backendNodeId": 7, "attributes": ["type", "file"]}, acc
+        ... )
+        >>> acc[0]["backendNodeId"]
+        7
+    """
+    if not isinstance(node, dict):
+        return
+    name = str(node.get("nodeName") or "").lower()
+    attrs = _attrs_from_cdp_node(node)
+    if name == "input" and attrs.get("type") == "file":
+        found.append(
+            {
+                "nodeId": node.get("nodeId"),
+                "backendNodeId": node.get("backendNodeId"),
+                "accept": attrs.get("accept", ""),
+            }
+        )
+    for child in node.get("children") or []:
+        _walk_file_input_nodes(child, found)
+    for shadow in node.get("shadowRoots") or []:
+        _walk_file_input_nodes(shadow, found)
+    content = node.get("contentDocument")
+    if isinstance(content, dict):
+        _walk_file_input_nodes(content, found)
+
+
+def _pick_file_input(found: list[dict[str, Any]], accept_filter: str = "") -> dict[str, Any] | None:
+    """Purpose: choose one discovered file input, preferring an ``accept`` substring match.
+
+    Args:
+        found (list[dict[str, Any]]): Candidates from ``_walk_file_input_nodes``.
+        accept_filter (str): Optional case-insensitive substring (e.g. ``video``).
+
+    Returns:
+        dict[str, Any] | None: Chosen candidate, or ``None`` when empty.
+
+    Examples:
+        >>> _pick_file_input([{"accept": "image/*"}, {"accept": "video/*"}], "video")["accept"]
+        'video/*'
+        >>> _pick_file_input([]) is None
+        True
+    """
+    if not found:
+        return None
+    needle = accept_filter.lower().strip()
+    if needle:
+        matched = [row for row in found if needle in str(row.get("accept") or "").lower()]
+        if matched:
+            return matched[0]
+    return found[0]
+
+
+def _resolve_local_files(payload: dict[str, Any]) -> list[str]:
+    """Purpose: normalize ``path`` / ``paths`` payload fields into absolute existing file paths.
+
+    Args:
+        payload (dict[str, Any]): Action payload that may carry ``path`` (str) and/or ``paths``
+            (list of str).
+
+    Returns:
+        list[str]: Absolute resolved paths Edge can open via ``DOM.setFileInputFiles``.
+
+    Examples:
+        >>> isinstance(_resolve_local_files, type(lambda: None))
+        False
+        >>> callable(_resolve_local_files)
+        True
+    """
+    raw: list[str] = []
+    if isinstance(payload.get("paths"), list):
+        raw.extend(str(item) for item in payload["paths"] if isinstance(item, str) and item)
+    path_value = payload.get("path")
+    if isinstance(path_value, str) and path_value.strip():
+        raw.append(path_value.strip())
+    if not raw:
+        raise ValueError("path or paths is required (local absolute file path(s))")
+    resolved: list[str] = []
+    for item in raw:
+        candidate = Path(item).expanduser().resolve()
+        if not candidate.is_file():
+            raise ValueError(f"file not found: {candidate}")
+        resolved.append(str(candidate))
+    return resolved
+
+
+async def _page_set_file_input(payload: dict[str, Any], context: DaemonContext) -> dict[str, Any]:
+    """Purpose: set local filesystem path(s) onto a page ``<input type=file>`` via CDP.
+
+    This is the first-class replacement for ``do raw`` + ``DOM.setFileInputFiles`` (which is
+    outside the cdp-page read-only allowlist and therefore always HITL-gated). Runs entirely
+    inside ONE ``page_session`` so ``nodeId`` / ``backendNodeId`` from ``DOM.getDocument`` stay
+    valid for ``DOM.setFileInputFiles``. Deliberately NOT ``@require_approval``: same trust class
+    as ``page-fill-form`` / ``page-type`` — the caller already chose an explicit typed action with
+    a local path the Edge process can read; the HITL overlay on raw CDP is what this action
+    removes for the common upload case.
+
+    Args:
+        payload (dict[str, Any]): Profile, required ``target_id``, required ``path`` (or
+            ``paths``), optional ``selector``, optional ``backend_node_id``, optional ``accept``
+            (substring filter when auto-discovering), optional ``pierce`` (default ``True``).
+        context (DaemonContext): Daemon state used to resolve the Edge profile.
+
+    Returns:
+        dict[str, Any]: Profile, target ID, files set, and the resolved input identity
+        (``backend_node_id`` / ``node_id`` / ``accept`` / ``via``).
+
+    Examples:
+        >>> _page_set_file_input.__name__
+        '_page_set_file_input'
+        >>> callable(_page_set_file_input)
+        True
+    """
+    name, browser = _profile(payload, context)
+    target_id = str(payload.get("target_id", ""))
+    if not target_id:
+        raise ValueError("target_id is required")
+    files = _resolve_local_files(payload)
+    selector = str(payload.get("selector", "") or "").strip()
+    accept_filter = str(payload.get("accept", "") or "").strip()
+    pierce = payload.get("pierce", True)
+    if not isinstance(pierce, bool):
+        pierce = True
+    backend_raw = payload.get("backend_node_id", payload.get("backendNodeId"))
+    backend_node_id: int | None = None
+    if backend_raw is not None and str(backend_raw).strip() != "":
+        try:
+            backend_node_id = int(backend_raw)
+        except (TypeError, ValueError) as error:
+            raise ValueError("backend_node_id must be an int") from error
+
+    # Path 1 — caller already knows the stable backendNodeId (Moodle/TikTok pattern).
+    if backend_node_id is not None:
+        await browser.page_session(
+            target_id,
+            [
+                (
+                    "DOM.setFileInputFiles",
+                    {"files": files, "backendNodeId": backend_node_id},
+                )
+            ],
+        )
+        return {
+            "profile": name,
+            "target_id": target_id,
+            "files": files,
+            "backend_node_id": backend_node_id,
+            "via": "backend_node_id",
+            "set": True,
+        }
+
+    # Path 2 — CSS selector within ONE pierced document session.
+    if selector:
+        _document, node, _set = await browser.page_session(
+            target_id,
+            [
+                ("DOM.getDocument", {"depth": -1, "pierce": pierce}),
+                (
+                    "DOM.querySelector",
+                    lambda results: {
+                        "nodeId": results[0].get("root", {}).get("nodeId"),
+                        "selector": selector,
+                    },
+                ),
+                (
+                    "DOM.setFileInputFiles",
+                    lambda results: {
+                        "files": files,
+                        "nodeId": results[1].get("nodeId", 0),
+                    },
+                ),
+            ],
+        )
+        node_id = int(node.get("nodeId") or 0)
+        if not node_id:
+            raise ValueError(f"file input not found for selector: {selector}")
+        return {
+            "profile": name,
+            "target_id": target_id,
+            "files": files,
+            "node_id": node_id,
+            "selector": selector,
+            "via": "selector",
+            "set": True,
+        }
+
+    # Path 3 — pierce-walk auto-discover (hidden Studio inputs, accept*=video, …).
+    document, _set = await browser.page_session(
+        target_id,
+        [
+            ("DOM.getDocument", {"depth": -1, "pierce": pierce}),
+            (
+                "DOM.setFileInputFiles",
+                lambda results: _set_files_params_from_document(results[0], files, accept_filter),
+            ),
+        ],
+    )
+    found: list[dict[str, Any]] = []
+    _walk_file_input_nodes(document.get("root", {}), found)
+    pick = _pick_file_input(found, accept_filter)
+    if pick is None:
+        raise ValueError("no <input type=file> found in pierced DOM")
+    return {
+        "profile": name,
+        "target_id": target_id,
+        "files": files,
+        "backend_node_id": pick.get("backendNodeId"),
+        "node_id": pick.get("nodeId"),
+        "accept": pick.get("accept", ""),
+        "via": "auto-discover",
+        "candidates": len(found),
+        "set": True,
+    }
+
+
+def _set_files_params_from_document(
+    document: dict[str, Any], files: list[str], accept_filter: str
+) -> dict[str, Any]:
+    """Purpose: build ``DOM.setFileInputFiles`` params from one ``DOM.getDocument`` result.
+
+    Args:
+        document (dict[str, Any]): Result of ``DOM.getDocument`` (expects ``root``).
+        files (list[str]): Absolute local paths to attach.
+        accept_filter (str): Optional ``accept`` substring preference.
+
+    Returns:
+        dict[str, Any]: Params with ``files`` and ``backendNodeId`` (preferred) or ``nodeId``.
+
+    Examples:
+        >>> callable(_set_files_params_from_document)
+        True
+        >>> _set_files_params_from_document.__name__
+        '_set_files_params_from_document'
+    """
+    found: list[dict[str, Any]] = []
+    _walk_file_input_nodes(document.get("root", {}), found)
+    pick = _pick_file_input(found, accept_filter)
+    if pick is None:
+        raise ValueError("no <input type=file> found in pierced DOM")
+    params: dict[str, Any] = {"files": files}
+    backend = pick.get("backendNodeId")
+    node_id = pick.get("nodeId")
+    if backend is not None:
+        params["backendNodeId"] = int(backend)
+    elif node_id is not None:
+        params["nodeId"] = int(node_id)
+    else:
+        raise ValueError("file input lacks backendNodeId and nodeId")
+    return params
+
+
 async def _page_select_option(payload: dict[str, Any], context: DaemonContext) -> dict[str, Any]:
     """Purpose: set an Edge page ``<select>`` element's value and dispatch a change event.
 
@@ -3937,6 +4225,7 @@ REGISTRY = {
         _action("page-press", "Interaction", _page_press),
         _action("page-type", "Interaction", _page_type),
         _action("page-fill-form", "Interaction", _page_fill_form),
+        _action("page-set-file-input", "Interaction", _page_set_file_input),
         _action("page-select-option", "Interaction", _page_select_option),
         _action("page-scroll", "Interaction", _page_scroll),
         _action("page-evaluate", "Inspection", _page_evaluate),

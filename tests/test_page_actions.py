@@ -19,6 +19,7 @@ NEW_ACTIONS = (
     "page-hover",
     "page-type",
     "page-fill-form",
+    "page-set-file-input",
     "page-select-option",
     "page-scroll",
     "page-evaluate",
@@ -71,9 +72,12 @@ def test_all_new_page_actions_are_registered() -> None:
     # the race condition that affects page-click on dynamic pages) = 67;
     # +1 (page-click-eval counted in REGISTRY) = 68;
     # +1 (page-press: CDP Input.dispatchKeyEvent for proper keyboard input) = 69;
-    # +1 (tab-close: split from window-close, closes specific tabs by target_ids) = 70 → 71.
-    assert len(REGISTRY) == 71
+    # +1 (tab-close: split from window-close, closes specific tabs by target_ids) = 70 → 71;
+    # +1 (page-set-file-input: first-class DOM.setFileInputFiles for local paths, no raw HITL) = 72.
+    assert len(REGISTRY) == 72
     assert "group-sync" not in REGISTRY
+    assert "page-set-file-input" in REGISTRY
+    assert REGISTRY["page-set-file-input"].policy.approval is False
 
 
 def test_extension_management_actions_have_the_right_policy_shape() -> None:
@@ -1358,6 +1362,122 @@ def test_page_fill_form_embeds_field_map_and_returns_count(monkeypatch, tmp_path
     assert result.meta.status == "ok"
     assert result.data["filled"] == 2
     assert '"#email": "a@b.test"' in seen[0] or '"#email":"a@b.test"' in seen[0]
+
+
+def test_page_set_file_input_uses_backend_node_id_without_approval(monkeypatch, tmp_path) -> None:
+    """``page-set-file-input`` sets files via CDP in one session and is not HITL-gated."""
+    seen: list[tuple[str, dict[str, Any]]] = []
+    sample = tmp_path / "clip.mp4"
+    sample.write_bytes(b"fake-mp4-bytes")
+
+    async def page_session(
+        self: CdpBrowser, target_id: str, session_calls: list[tuple[str, Any]]
+    ) -> list[dict[str, Any]]:
+        for method, params in session_calls:
+            resolved = params({}) if callable(params) else params
+            seen.append((method, resolved))
+        return [{} for _ in session_calls]
+
+    monkeypatch.setattr(CdpBrowser, "page_session", page_session)
+    daemon = _daemon_with_profile(tmp_path, monkeypatch)
+
+    result = asyncio.run(
+        daemon.dispatch(
+            RpcRequest(
+                id="1",
+                method="do",
+                params={
+                    "action": "page-set-file-input",
+                    "payload": {
+                        "profile": "default",
+                        "target_id": "target-1",
+                        "path": str(sample),
+                        "backend_node_id": 3222,
+                    },
+                },
+            )
+        )
+    )
+
+    assert result.meta.status == "ok"
+    assert result.data["set"] is True
+    assert result.data["backend_node_id"] == 3222
+    assert result.data["via"] == "backend_node_id"
+    assert seen == [
+        ("DOM.setFileInputFiles", {"files": [str(sample.resolve())], "backendNodeId": 3222})
+    ]
+    assert REGISTRY["page-set-file-input"].policy.approval is False
+
+
+def test_page_set_file_input_autodiscovers_video_accept(monkeypatch, tmp_path) -> None:
+    """Auto-discover pierces the DOM, prefers accept*=video, then sets files in-session."""
+    sample = tmp_path / "clip.mp4"
+    sample.write_bytes(b"fake-mp4-bytes")
+    seen: list[tuple[str, dict[str, Any]]] = []
+
+    async def page_session(
+        self: CdpBrowser, target_id: str, session_calls: list[tuple[str, Any]]
+    ) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        for method, params in session_calls:
+            resolved = params(results) if callable(params) else params
+            seen.append((method, resolved))
+            if method == "DOM.getDocument":
+                results.append(
+                    {
+                        "root": {
+                            "nodeId": 1,
+                            "nodeName": "HTML",
+                            "children": [
+                                {
+                                    "nodeId": 2,
+                                    "backendNodeId": 10,
+                                    "nodeName": "INPUT",
+                                    "attributes": ["type", "file", "accept", "image/*"],
+                                },
+                                {
+                                    "nodeId": 3,
+                                    "backendNodeId": 99,
+                                    "nodeName": "INPUT",
+                                    "attributes": ["type", "file", "accept", "video/*"],
+                                },
+                            ],
+                        }
+                    }
+                )
+            else:
+                results.append({})
+        return results
+
+    monkeypatch.setattr(CdpBrowser, "page_session", page_session)
+    daemon = _daemon_with_profile(tmp_path, monkeypatch)
+
+    result = asyncio.run(
+        daemon.dispatch(
+            RpcRequest(
+                id="1",
+                method="do",
+                params={
+                    "action": "page-set-file-input",
+                    "payload": {
+                        "profile": "default",
+                        "target_id": "target-1",
+                        "path": str(sample),
+                        "accept": "video",
+                    },
+                },
+            )
+        )
+    )
+
+    assert result.meta.status == "ok"
+    assert result.data["via"] == "auto-discover"
+    assert result.data["backend_node_id"] == 99
+    assert seen[0][0] == "DOM.getDocument"
+    assert seen[1] == (
+        "DOM.setFileInputFiles",
+        {"files": [str(sample.resolve())], "backendNodeId": 99},
+    )
 
 
 def test_cookie_set_is_approval_gated_before_reaching_cdp(monkeypatch, tmp_path) -> None:

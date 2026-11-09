@@ -1201,6 +1201,8 @@ def edge_launch_args(profile: str) -> list[str]:
         f"--remote-debugging-port={edge_cdp_port(profile)}",
         "--remote-debugging-address=127.0.0.1",
         f"--user-data-dir={profile_dir}",
+        "--ozone-platform=x11",
+        f"--class=browser-proxy-{profile}",
         "--no-first-run",
         "--no-default-browser-check",
         "about:blank",

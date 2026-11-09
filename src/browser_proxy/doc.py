@@ -131,6 +131,13 @@ EXAMPLE_PAYLOADS: dict[str, dict[str, Any]] = {
         "target_id": "<target-id>",
         "fields": {"#name": "KpihX"},
     },
+    "page-set-file-input": {
+        "profile": "default",
+        "target_id": "<target-id>",
+        "path": "/tmp/upload.mp4",
+        "accept": "video",
+        "pierce": True,
+    },
     "page-select-option": {
         "profile": "default",
         "target_id": "<target-id>",
@@ -556,6 +563,15 @@ EXAMPLE_RESULTS: dict[str, dict[str, Any]] = {
         "typed": True,
     },
     "page-fill-form": {"profile": "default", "target_id": "<target-id>", "filled": 1},
+    "page-set-file-input": {
+        "profile": "default",
+        "target_id": "<target-id>",
+        "files": ["/tmp/upload.mp4"],
+        "backend_node_id": 3222,
+        "accept": "video/*",
+        "via": "auto-discover",
+        "set": True,
+    },
     "page-select-option": {
         "profile": "default",
         "target_id": "<target-id>",
@@ -734,9 +750,40 @@ OPTIONAL_FIELDS: dict[str, tuple[str, ...]] = {
     "browser-get-new-tab": ("timeout_seconds",),
     "bookmark-list": ("depth", "root_id"),
     "extension-search": ("limit",),
+    "page-set-file-input": (
+        "selector",
+        "backend_node_id",
+        "accept",
+        "pierce",
+        "paths",
+    ),
 }
 
 ACTION_FIELD_NOTES: dict[tuple[str, str], str] = {
+    (
+        "page-set-file-input",
+        "path",
+    ): "Absolute local filesystem path of ONE file Edge can read. Prefer this over `browser-drop-file` (base64) for large media. Mutually complementary with `paths`.",
+    (
+        "page-set-file-input",
+        "paths",
+    ): "Optional list of absolute local paths (multi-file inputs). Combined with `path` when both are set.",
+    (
+        "page-set-file-input",
+        "selector",
+    ): "Optional CSS selector for the `<input type=file>`. When omitted, the action pierce-walks the DOM and picks the first file input (optionally filtered by `accept`).",
+    (
+        "page-set-file-input",
+        "backend_node_id",
+    ): "Optional CDP `backendNodeId` of the file input. When set, skips discovery and calls `DOM.setFileInputFiles` directly (stable across reflows; Moodle/TikTok pattern).",
+    (
+        "page-set-file-input",
+        "accept",
+    ): "Optional case-insensitive substring matched against the input's `accept` attribute when auto-discovering (e.g. `video`).",
+    (
+        "page-set-file-input",
+        "pierce",
+    ): "Whether `DOM.getDocument` pierces open shadow roots / iframes (default `true`). Needed for hidden Studio upload inputs.",
     (
         "page-console-list",
         "clear",
