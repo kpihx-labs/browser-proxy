@@ -174,8 +174,10 @@ browser-proxy admin doctor                         # diagnose + fix missing dirs
 browser-proxy admin purge                          # full purge (all profiles, daemon, state) + uv tool hint
 
 # --- Workflow ---
-#   -> edge://extensions -> developer mode -> load unpacked -> browser-proxy-ext/
-#   -> browser-proxy admin extension pair -> paste secret in the extension's options page
+#   -> edge://extensions -> developer mode -> load unpacked -> browser-proxy-ext/ (or its self-contained dist/)
+#   -> extension Options page: Generate pairing secret -> Copy
+#   -> browser-proxy admin extension pair (paste secret at the hidden prompt)
+#   -> extension Options page: set Browser-proxy profile = <profile> -> Save
 browser-proxy do profile-start '{"profile":"test"}'   # daemon starts the same unit if not already running
 browser-proxy do profile-remove '{"profile":"test"}'  # stops the unit if active, trashes the directory (never a permanent delete)
 ```
