@@ -8,7 +8,7 @@ from typing import Any
 
 import shutil
 
-from browser_proxy import config
+from browser_proxy import config, hitl_backend
 from browser_proxy.actions import (
     REGISTRY,
     _page_targets,
@@ -37,11 +37,6 @@ from browser_proxy.profile_state import (
     profile_unit_name,
     is_profile_unit_active,
 )
-
-_APPROVAL_BRIDGE_GRACE_SECONDS = 5.0
-"""Extra seconds the daemon-side bridge wait adds ON TOP of the exact HITL timeout it tells the
-extension to honor — guarantees the daemon can never give up a hair before the extension's own
-alarm-based expiry could legitimately still fire and reply (see ``Daemon._approve``)."""
 
 
 class Daemon:
@@ -433,14 +428,16 @@ class Daemon:
     async def _approve(
         self, action: str, payload: dict[str, Any]
     ) -> tuple[dict[str, Any], str, bool]:
-        """Purpose: request fail-closed, editable approval from the SAME profile's paired extension.
+        """Purpose: delegate one fail-closed editable approval to the configured HITL provider.
 
         Args:
             self (Daemon): Daemon instance owning the extension bridge.
-            action (str): Public action requiring approval.
+            action (str): Public action requiring approval (``@require_approval`` /
+                ``Policy.approval`` remains the sole gate).
             payload (dict[str, Any]): Complete single action object proposed for approval; its
-                ``profile`` field selects which Edge window shows the overlay — never routed to
-                an unrelated profile's window, which would let the wrong human approve the action.
+                ``profile`` field selects which Edge window shows the overlay under ``local-web`` —
+                never routed to an unrelated profile's window, which would let the wrong human
+                approve the action.
 
         Returns:
             tuple[dict[str, Any], str, bool]: Approved object, reviewer comment, edit flag.
@@ -452,51 +449,45 @@ class Daemon:
             False
 
         Notes:
-            Root-caused live (KπX): a rejection used to always report the bare code
-            ``APPROVAL_REJECTED`` with an empty message, indistinguishable whether a real human
-            clicked "deny", the extension's own alarm genuinely timed out, or the extension could
-            not even DISPLAY the overlay at all (a technical delivery failure, e.g. every candidate
-            tab's content script was stale right after an extension reload) — this now raises one
-            of three distinct codes (``APPROVAL_REJECTED``/``APPROVAL_TIMEOUT``/
-            ``APPROVAL_UNAVAILABLE``) carrying the extension's REAL diagnostic message, never
-            silently discarded. Also fixed the exact bug KπX caught live: the daemon-side wait used
-            to be a SEPARATE hardcoded ``600`` never actually read from anywhere configurable, now
-            derived from the single ``config.HITL_TIMEOUT_SECONDS_DEFAULT``/
-            ``config.ENV_HITL_TIMEOUT_SECONDS`` source of truth, with a small fixed grace margin on
-            the daemon's own wait so it can never expire before the extension's own alarm does.
+            The universal boundary is selected by ``HITL_BACKEND`` (default ``local-web``):
+            ``LocalWebBackend`` preserves the unchanged Edge MV3 extension bridge approval
+            (``{type:"request",kind:"approval"}`` -> ``approvalResponse``), while
+            ``ExternalBackend`` posts the canonical 14-field request and polls for an
+            HMAC-SHA256 signed decision with ``locked_fields`` validation. Any provider
+            failure, signature mismatch, locked-field violation or timeout fails closed with
+            one of ``APPROVAL_REJECTED``/``APPROVAL_TIMEOUT``/``APPROVAL_UNAVAILABLE``
+            carrying the real diagnostic message. The shared HITL timeout comes from
+            ``HITL_TIMEOUT`` or the legacy ``BROWSER_PROXY_HITL_TIMEOUT_SECONDS``
+            (default 20 s), and ``policy.preflight_fields`` locks identity fields.
         """
-        profile = str(payload.get("profile", "default"))
-        hitl_timeout = float(
-            os.environ.get(
-                config.ENV_HITL_TIMEOUT_SECONDS, str(config.HITL_TIMEOUT_SECONDS_DEFAULT)
-            )
-        )
         try:
-            reply = await self.bridge.request(
-                "approval",
-                {"action": action, "payload": payload, "timeout_seconds": hitl_timeout},
-                profile,
-                timeout_seconds=hitl_timeout + _APPROVAL_BRIDGE_GRACE_SECONDS,
+            provider = hitl_backend.provider_from_env(
+                bridge=self.bridge, loop=asyncio.get_running_loop()
             )
-        except TimeoutError as error:
-            raise PermissionError(
-                "APPROVAL_TIMEOUT: daemon gave up waiting for the extension's reply"
-            ) from error
-        if not reply.get("ok"):
-            data = reply.get("data", {})
-            message = str(data.get("message", "")) if isinstance(data, dict) else ""
-            decision = str(data.get("decision", "")) if isinstance(data, dict) else ""
-            code = {"rejected": "APPROVAL_REJECTED", "timeout": "APPROVAL_TIMEOUT"}.get(
-                decision, "APPROVAL_UNAVAILABLE"
+            action_def = REGISTRY.get(action)
+            request = hitl_backend.build_request(
+                action,
+                payload,
+                locked_fields=(
+                    action_def.policy.preflight_fields if action_def is not None else ()
+                ),
+                timeout=config.hitl_timeout_seconds(),
             )
-            raise PermissionError(f"{code}: {message}" if message else code)
-        data = reply.get("data", {})
-        if not isinstance(data, dict) or data.get("decision") != "approved":
+            response = await asyncio.to_thread(provider.request_approval, request)
+        except hitl_backend.ApprovalError as error:
+            code = getattr(error, "code", "APPROVAL_UNAVAILABLE")
+            detail = str(error)
+            message = (
+                detail if detail.startswith(code) else (f"{code}: {detail}" if detail else code)
+            )
+            raise PermissionError(message) from error
+        if response.status not in ("approved", "adjusted"):
             raise PermissionError("APPROVAL_REJECTED")
-        edited = data.get("payload", payload)
-        if not isinstance(edited, dict):
-            raise PermissionError("APPROVAL_REJECTED")
-        return edited, str(data.get("comment", "")), edited != payload
+        edited = bool(response.edited) or (
+            hitl_backend.canonical_json(response.payload)
+            != hitl_backend.canonical_json(request.original_payload)
+        )
+        return response.payload, response.comment, edited
 
     def _is_raw_read_only(self, protocol: str, method: str) -> bool:
         """Purpose: decide whether one `raw` operation is read-only and therefore bypasses
