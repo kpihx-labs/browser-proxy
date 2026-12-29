@@ -89,7 +89,7 @@ browser-proxy admin <command>                                              # lif
 **Result persistence and terminal preview (`do` only; never applies to `do --help`, `do <action> --help`, or any `admin` command):**
 
 - Every success **and error** envelope is written in full before any terminal output.
-- Without `-o`: `$BROWSER_PROXY_AUTOSAVE_DIR` or `/tmp/browser-proxy-autosave/<action>_<UTC timestamp>.json`.
+- Without `-o`: `$BROWSER_PROXY_AUTOSAVE_DIR` or `/var/tmp/browser-proxy-autosave/<action>_<UTC timestamp>.json`.
 - With `-o PATH`: exactly `PATH`; no duplicate default autosave.
 - JSON results up to `BROWSER_PROXY_PREVIEW_LINES` (default `config.PREVIEW_LINES_DEFAULT` = `100`, minimum `4`) print in full. Larger JSON prints N/2 first lines, an explicit `… lines omitted; full envelope: PATH …` marker, then N/2 final lines. The saved file is always complete.
 - `-f table` renders the requested table in full; the same complete JSON envelope is still persisted first.

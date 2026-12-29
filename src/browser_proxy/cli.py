@@ -137,8 +137,8 @@ def _result_path(action: str, output: Path | None) -> Path:
         Path: Existing parent or newly created destination for the complete envelope.
 
     Examples:
-        >>> _result_path('profile-list', Path('/tmp/result.json'))
-        PosixPath('/tmp/result.json')
+        >>> _result_path('profile-list', Path('/var/tmp/result.json'))
+        PosixPath('/var/tmp/result.json')
         >>> _result_path('profile-list', None).parent.name
         'browser-proxy-autosave'
     """
@@ -160,9 +160,9 @@ def _preview_json(rendered: str, path: Path) -> str:
         str: Full JSON when short, otherwise N/2 leading and N/2 trailing lines with a clear marker.
 
     Examples:
-        >>> _preview_json('{\n  "x": 1\n}', Path('/tmp/x.json')).endswith('}')
+        >>> _preview_json('{\n  "x": 1\n}', Path('/var/tmp/x.json')).endswith('}')
         True
-        >>> 'full envelope' in _preview_json('\n'.join(str(i) for i in range(100)), Path('/tmp/x.json'))
+        >>> 'full envelope' in _preview_json('\n'.join(str(i) for i in range(100)), Path('/var/tmp/x.json'))
         True
     """
 

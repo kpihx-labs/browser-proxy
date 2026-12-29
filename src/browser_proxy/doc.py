@@ -134,7 +134,7 @@ EXAMPLE_PAYLOADS: dict[str, dict[str, Any]] = {
     "page-set-file-input": {
         "profile": "default",
         "target_id": "<target-id>",
-        "path": "/tmp/upload.mp4",
+        "path": "/var/tmp/upload.mp4",
         "accept": "video",
         "pierce": True,
     },
@@ -154,7 +154,7 @@ EXAMPLE_PAYLOADS: dict[str, dict[str, Any]] = {
     "page-screenshot": {
         "profile": "default",
         "target_id": "<target-id>",
-        "output": "/tmp/browser-proxy-shot.png",
+        "output": "/var/tmp/browser-proxy-shot.png",
     },
     "page-query": {"profile": "default", "target_id": "<target-id>", "selector": "a"},
     "page-console-list": {"profile": "default", "target_id": "<target-id>"},
@@ -566,7 +566,7 @@ EXAMPLE_RESULTS: dict[str, dict[str, Any]] = {
     "page-set-file-input": {
         "profile": "default",
         "target_id": "<target-id>",
-        "files": ["/tmp/upload.mp4"],
+        "files": ["/var/tmp/upload.mp4"],
         "backend_node_id": 3222,
         "accept": "video/*",
         "via": "auto-discover",
@@ -585,7 +585,7 @@ EXAMPLE_RESULTS: dict[str, dict[str, Any]] = {
     "page-screenshot": {
         "profile": "default",
         "target_id": "<target-id>",
-        "path": "/tmp/browser-proxy-shot.png",
+        "path": "/var/tmp/browser-proxy-shot.png",
     },
     "page-query": {
         "profile": "default",
@@ -963,8 +963,8 @@ def public_docstring(name: str, func: Callable[..., Any]) -> str:
         parameter_lines.append("    - No payload fields. This action accepts `{}` or no payload.")
     encoded = json.dumps(payload, separators=(",", ":"))
     result = json.dumps(EXAMPLE_RESULTS[name], separators=(",", ":"))
-    file_path = f"/tmp/browser-proxy-payloads/{name}.json"
-    output_path = f"/tmp/browser-proxy-results/{name}.json"
+    file_path = f"/var/tmp/browser-proxy-payloads/{name}.json"
+    output_path = f"/var/tmp/browser-proxy-results/{name}.json"
     return (
         f"{_purpose(func)[:1].upper()}{_purpose(func)[1:]}\n\n"
         "Parameters:\n"

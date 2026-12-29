@@ -31,7 +31,7 @@ ENV_CDP_MAX_FRAME_BYTES = "BROWSER_PROXY_CDP_MAX_FRAME_BYTES"
 # --- Default values ---
 EXTENSION_PORT_DEFAULT = 37291
 """Loopback port for the authenticated Edge-extension WebSocket bridge."""
-AUTOSAVE_DIR_DEFAULT = "/tmp/browser-proxy-autosave"
+AUTOSAVE_DIR_DEFAULT = "/var/tmp/browser-proxy-autosave"
 PREVIEW_LINES_DEFAULT = 100
 """Terminal JSON preview threshold: results with more lines than this show N/2 head + N/2 tail."""
 PREVIEW_LINES_MINIMUM = 4

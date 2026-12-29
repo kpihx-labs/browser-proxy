@@ -3249,7 +3249,7 @@ async def _page_screenshot(payload: dict[str, Any], context: DaemonContext) -> d
     output = payload.get("output")
     if not output and not payload.get("base64"):
         timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
-        output = f"/tmp/browser-proxy-results/screenshot_{timestamp}.png"
+        output = f"/var/tmp/browser-proxy-results/screenshot_{timestamp}.png"
 
     if output:
         out_path = Path(str(output))
