@@ -5,6 +5,7 @@ __pycache__/
 .ruff_cache/
 .pyright/
 build/
+dist/
 *.egg-info/
 .env
 .agents/
